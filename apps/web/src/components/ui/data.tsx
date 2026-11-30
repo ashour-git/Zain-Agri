@@ -14,7 +14,7 @@ export function initialParam(name: string): string {
 }
 
 export const selectClass =
-  "min-h-10 rounded-md border border-line-strong bg-panel px-3 text-sm text-ink outline-none transition-colors hover:border-brand-300 focus:border-brand-600 focus:ring-2 focus:ring-brand-100";
+  "min-h-10 rounded-md border border-line-strong bg-panel px-3 text-base text-ink sm:text-sm outline-none transition-colors hover:border-brand-300 focus:border-brand-600 focus:ring-2 focus:ring-brand-100";
 
 export function SearchBox({
   value,

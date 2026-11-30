@@ -112,17 +112,25 @@ export function ReturnDialog({
                   </p>
                 </div>
                 {available > 0 ? (
-                  <input
-                    inputMode="decimal"
-                    aria-label={`كمية المرتجع من ${line.name_ar} (حتى ${formatQuantity(String(available))})`}
-                    placeholder={`حتى ${formatQuantity(String(available))}`}
-                    value={quantities[line.id] ?? ""}
-                    onChange={(event) =>
-                      setQuantities((current) => ({ ...current, [line.id]: normalizeNumber(event.target.value) }))
-                    }
-                    aria-invalid={over || undefined}
-                    className={cn(controlClass, "w-24 tabular-nums", over && "border-red-300 focus:border-red-400 focus:ring-red-100")}
-                  />
+                  <div className="flex w-28 shrink-0 flex-col items-stretch gap-1">
+                    <input
+                      inputMode="decimal"
+                      aria-label={`كمية المرتجع من ${line.name_ar} (حتى ${formatQuantity(String(available))})`}
+                      placeholder={`حتى ${formatQuantity(String(available))}`}
+                      value={quantities[line.id] ?? ""}
+                      onChange={(event) =>
+                        setQuantities((current) => ({ ...current, [line.id]: normalizeNumber(event.target.value) }))
+                      }
+                      aria-invalid={over || undefined}
+                      aria-describedby={over ? `over-${line.id}` : undefined}
+                      className={cn(controlClass, "tabular-nums", over && "border-red-300 focus:border-red-400 focus:ring-red-100")}
+                    />
+                    {over ? (
+                      <p id={`over-${line.id}`} className="text-xs text-red-700">
+                        المتبقي {formatQuantity(String(available))} فقط
+                      </p>
+                    ) : null}
+                  </div>
                 ) : (
                   <span className="text-xs text-ink-muted">رجع بالكامل</span>
                 )}
