@@ -21,6 +21,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -71,6 +72,17 @@ class CustomerLedgerEntry(UUIDPrimaryKeyMixin, Base):
         ),
         CheckConstraint("amount <> 0", name="ck_customer_ledger_amount"),
         Index("ix_customer_ledger_customer", "tenant_id", "customer_id", "created_at"),
+        CheckConstraint(
+            "(idempotency_key IS NULL) = (request_hash IS NULL)",
+            name="ck_customer_ledger_idempotency",
+        ),
+        Index(
+            "uq_customer_ledger_idempotency",
+            "tenant_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
     )
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(
@@ -83,6 +95,9 @@ class CustomerLedgerEntry(UUIDPrimaryKeyMixin, Base):
     reference_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
     reference_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
     note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # Set only on a payment sent with an idempotency key (unique per shop).
+    idempotency_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    request_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

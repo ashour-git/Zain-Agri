@@ -64,7 +64,7 @@ export const updateCustomer = (id: string, body: { name?: string; phone?: string
 
 export const getStatement = (id: string) => apiRequest<Statement>(`${BASE}/${id}/statement`);
 
-export const recordPayment = (id: string, body: { amount: string; note?: string }) =>
+export const recordPayment = (id: string, body: { amount: string; note?: string; idempotency_key?: string }) =>
   apiRequest<Customer>(`${BASE}/${id}/payments`, { method: "POST", body });
 
 export const recordCorrection = (id: string, body: { amount: string; reason: string }) =>

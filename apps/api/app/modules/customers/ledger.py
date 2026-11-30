@@ -28,6 +28,8 @@ async def post_entry(
     reference_type: str | None = None,
     reference_id: uuid.UUID | None = None,
     note: str | None = None,
+    idempotency_key: str | None = None,
+    request_hash: str | None = None,
 ) -> CustomerLedgerEntry:
     rounded = money(amount)
     if rounded == 0:
@@ -40,6 +42,8 @@ async def post_entry(
         reference_type=reference_type,
         reference_id=reference_id,
         note=note,
+        idempotency_key=idempotency_key,
+        request_hash=request_hash,
         created_by=actor_id,
     )
     db.add(entry)

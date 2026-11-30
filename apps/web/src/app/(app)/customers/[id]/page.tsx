@@ -3,7 +3,7 @@
 import { HandCoins, PencilLine, ReceiptText } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { BalanceText } from "@/components/sales/customer-picker";
 import { buttonClass } from "@/components/ui/button";
@@ -15,7 +15,7 @@ import { ApiRequestError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-provider";
 import { formatDateTime, formatMoney, toNumber } from "@/lib/catalog";
 import { KIND_LABELS, type Statement, getStatement, recordCorrection, recordPayment } from "@/lib/customers";
-import { normalizeNumber } from "@/lib/sales";
+import { normalizeNumber, retryKeys } from "@/lib/sales";
 import { cn } from "@/lib/utils";
 
 type Dialog = "payment" | "correction" | null;
@@ -29,12 +29,13 @@ function MoneyDialog({
   kind: Exclude<Dialog, null>;
   customerName: string;
   onClose: () => void;
-  onSave: (amount: string, text: string) => Promise<void>;
+  onSave: (amount: string, text: string, key: string) => Promise<void>;
 }) {
   const [amount, setAmount] = useState("");
   const [text, setText] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const keys = useRef(retryKeys("pay"));
   const payment = kind === "payment";
 
   const submit = async () => {
@@ -50,7 +51,9 @@ function MoneyDialog({
     setSaving(true);
     setError(null);
     try {
-      await onSave(amount.trim(), text.trim());
+      // A retry of the same amount and note reuses the key: saved once.
+      const key = keys.current.keyFor(JSON.stringify([amount.trim(), text.trim()]));
+      await onSave(amount.trim(), text.trim(), key);
     } catch (caught) {
       setError(caught instanceof ApiRequestError ? caught.message : "تعذّر الحفظ.");
       setSaving(false);
@@ -68,13 +71,19 @@ function MoneyDialog({
           : "لتصليح خطأ في الحساب فقط. لا يُمسح شيء: يُضاف سطر جديد بالسبب ويظهر في الكشف."
       }
     >
-      <div className="space-y-4 px-5 py-4">
+      <form
+        className="space-y-4 px-5 py-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
         <Field
           label={payment ? "المبلغ المدفوع *" : "مبلغ التصحيح *"}
-          info={
+          hint={
             payment
               ? undefined
-              : "موجب يزيد ما على العميل (مثلًا نسيت تسجّل عليه 100 فاكتب 100). سالب يقلّله (مثلًا -100)."
+              : "موجب يزيد ما على العميل: نسيت تسجّل عليه 100 فاكتب 100. سالب يقلّله: اكتب -100."
           }
           name="money-amount"
           autoFocus
@@ -97,11 +106,11 @@ function MoneyDialog({
           <button type="button" onClick={onClose} className={buttonClass("ghost")}>
             إلغاء
           </button>
-          <button type="button" onClick={() => void submit()} disabled={saving} className={buttonClass("primary")}>
+          <button type="submit" disabled={saving} className={buttonClass("primary")}>
             {saving ? "جارٍ الحفظ…" : payment ? "تسجيل التحصيل" : "تسجيل التصحيح"}
           </button>
         </div>
-      </div>
+      </form>
     </Modal>
   );
 }
@@ -222,7 +231,7 @@ export default function CustomerStatementPage() {
                       <td
                         className={cn(
                           "whitespace-nowrap px-3 py-2.5 text-end tabular-nums",
-                          amount > 0 ? "text-red-700" : "text-brand-700",
+                          amount > 0 ? "text-ink" : "text-brand-700",
                         )}
                       >
                         {amount > 0 ? "+" : "−"}
@@ -245,9 +254,9 @@ export default function CustomerStatementPage() {
           kind={dialog}
           customerName={customer.name}
           onClose={() => setDialog(null)}
-          onSave={async (amount, text) => {
+          onSave={async (amount, text, key) => {
             if (dialog === "payment") {
-              await recordPayment(customer.id, { amount, note: text || undefined });
+              await recordPayment(customer.id, { amount, note: text || undefined, idempotency_key: key });
               setNotice(`سُجّل تحصيل ${formatMoney(amount)} من ${customer.name}.`);
             } else {
               await recordCorrection(customer.id, { amount, reason: text });

@@ -4,7 +4,7 @@ record payments; balance changes and edits need customers.adjust."""
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.db.session import get_session
@@ -80,11 +80,18 @@ async def customer_statement(
 async def record_payment(
     customer_id: uuid.UUID,
     payload: PaymentIn,
+    response: Response,
     context: Seller,
     principal: CurrentPrincipal,
     db: SessionDep,
 ) -> CustomerOut:
-    return await service.record_payment(db, context, principal.user_id, customer_id, payload)
+    customer, created = await service.record_payment(
+        db, context, principal.user_id, customer_id, payload
+    )
+    if not created:
+        # The same request again (double tap, retry): nothing new was written.
+        response.status_code = status.HTTP_200_OK
+    return customer
 
 
 @router.post(

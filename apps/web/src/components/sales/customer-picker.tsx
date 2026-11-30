@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 /** What the customer owes (or is owed), in words a shop owner uses. */
 export function BalanceText({ balance }: { balance: string }) {
   const value = toNumber(balance);
-  if (value > 0) return <span className="text-red-700">عليه {formatMoney(balance)}</span>;
+  if (value > 0) return <span className="text-ink">عليه {formatMoney(balance)}</span>;
   if (value < 0) return <span className="text-brand-700">له {formatMoney(String(-value))}</span>;
   return <span className="text-ink-muted">لا شيء عليه</span>;
 }

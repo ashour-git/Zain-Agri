@@ -1,6 +1,7 @@
 """Sales routes."""
 
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Response, status
@@ -18,6 +19,7 @@ from app.modules.sales.schemas import (
     SaleListOut,
     SaleOut,
     ShareOut,
+    TodaySalesOut,
 )
 
 router = APIRouter(prefix="/api/v1/sales", tags=["sales"])
@@ -42,6 +44,18 @@ async def create_sale(
         # The same request again (double tap, retry): the first invoice.
         response.status_code = status.HTTP_200_OK
     return sale
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+# Declared before "/{invoice_id}" so "today" is never read as an invoice id.
+@router.get("/today", response_model=TodaySalesOut)
+async def today_sales(
+    context: Seller, principal: CurrentPrincipal, db: SessionDep
+) -> TodaySalesOut:
+    return await service.today_summary(db, context, principal.user_id, _now())
 
 
 @router.get("", response_model=SaleListOut)
@@ -76,11 +90,18 @@ async def get_sale(
 async def create_return(
     invoice_id: uuid.UUID,
     payload: ReturnIn,
+    response: Response,
     context: Refunder,
     principal: CurrentPrincipal,
     db: SessionDep,
 ) -> ReturnOut:
-    return await returns.create_return(db, context, principal.user_id, invoice_id, payload)
+    result, created = await returns.create_return(
+        db, context, principal.user_id, invoice_id, payload
+    )
+    if not created:
+        # The same request again (double tap, retry): nothing new was written.
+        response.status_code = status.HTTP_200_OK
+    return result
 
 
 @router.post("/{invoice_id}/share", response_model=ShareOut)

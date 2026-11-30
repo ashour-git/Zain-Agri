@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.core.idempotency import key_field
 from app.modules.customers.models import LedgerKind
 
 
@@ -55,6 +56,8 @@ class CustomerListOut(BaseModel):
 class PaymentIn(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
     note: str | None = Field(default=None, max_length=300)
+    # Optional: one per payment the user means to make, reused on every retry.
+    idempotency_key: str | None = key_field()
 
 
 class CorrectionIn(BaseModel):

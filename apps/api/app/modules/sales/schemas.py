@@ -1,8 +1,11 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
+
+from app.core.idempotency import key_field
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
 
@@ -94,6 +97,8 @@ class ReturnLineIn(BaseModel):
 class ReturnIn(BaseModel):
     lines: list[ReturnLineIn] = Field(min_length=1, max_length=200)
     reason: str = Field(min_length=3, max_length=300)
+    # Optional: one per return the user means to record, reused on every retry.
+    idempotency_key: str | None = key_field()
 
     @field_validator("reason")
     @classmethod
@@ -137,3 +142,18 @@ class PublicInvoiceOut(BaseModel):
     paid: Decimal
     remaining: Decimal
     returned_total: Decimal
+
+
+class TodaySalesOut(BaseModel):
+    """Today's figures (Cairo calendar day) for the dashboard card."""
+
+    date: date
+    # "shop": every invoice; "mine": only the caller's (a cashier).
+    scope: Literal["shop", "mine"]
+    invoices: int
+    sales_total: Decimal
+    paid: Decimal
+    credit: Decimal
+    returns_total: Decimal
+    # Sales minus returns recorded today (a cash-drawer view); can be negative.
+    net: Decimal

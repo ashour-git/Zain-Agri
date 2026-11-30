@@ -11,9 +11,11 @@ from collections.abc import Sequence
 from decimal import Decimal
 
 from sqlalchemy import and_, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.core.idempotency import KEY_REUSED, request_hash
 from app.core.money import money
 from app.modules.audit import service as audit
 from app.modules.auth.dependencies import TenantContext
@@ -191,14 +193,41 @@ async def _finishes_invoice(
     )
 
 
+async def _return_by_key(db: AsyncSession, tenant_id: uuid.UUID, key: str) -> SalesReturn | None:
+    return await db.scalar(
+        select(SalesReturn).where(
+            SalesReturn.tenant_id == tenant_id, SalesReturn.idempotency_key == key
+        )
+    )
+
+
+def _replay_return(document: SalesReturn, fingerprint: str) -> tuple[ReturnOut, bool]:
+    if document.request_hash != fingerprint:
+        raise UnprocessableError(KEY_REUSED)
+    return _out(document), False
+
+
+def _out(document: SalesReturn) -> ReturnOut:
+    return ReturnOut(
+        id=document.id,
+        number=document.number,
+        total=document.total,
+        credit_reduction=document.credit_reduction,
+        cash_refund=document.cash_refund,
+    )
+
+
 async def create_return(
     db: AsyncSession,
     context: TenantContext,
     actor_id: uuid.UUID,
     invoice_id: uuid.UUID,
     payload: ReturnIn,
-) -> ReturnOut:
+) -> tuple[ReturnOut, bool]:
+    """Returns ``(return, created)``; ``created`` is False for a repeated keyed request."""
     tenant_id = context.tenant.id
+    key = payload.idempotency_key
+    fingerprint = request_hash(payload, invoice_id) if key else None
     invoice = await db.scalar(
         select(SalesInvoice)
         .where(SalesInvoice.tenant_id == tenant_id, SalesInvoice.id == invoice_id)
@@ -207,6 +236,11 @@ async def create_return(
     )
     if invoice is None:
         raise NotFoundError(NOT_FOUND)
+    if key and fingerprint:
+        # Looked up after the lock: a concurrent duplicate waits, then sees the winner.
+        existing = await _return_by_key(db, tenant_id, key)
+        if existing is not None:
+            return _replay_return(existing, fingerprint)
 
     requested = [item.line_id for item in payload.lines]
     if len(set(requested)) != len(requested):
@@ -287,10 +321,20 @@ async def create_return(
         credit_reduction=credit_reduction,
         cash_refund=cash_refund,
         reason=payload.reason,
+        idempotency_key=key,
+        request_hash=fingerprint,
         created_by=actor_id,
     )
     db.add(document)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        # The same key won on another invoice at the same moment: answer with it.
+        await db.rollback()
+        winner = await _return_by_key(db, tenant_id, key) if key else None
+        if winner is None or fingerprint is None:
+            raise
+        return _replay_return(winner, fingerprint)
     return_id = document.id
     reason = f"مرتجع رقم {number} من فاتورة {invoice.number}"
 
@@ -349,10 +393,13 @@ async def create_return(
         },
     )
     await db.commit()
-    return ReturnOut(
-        id=return_id,
-        number=number,
-        total=total,
-        credit_reduction=credit_reduction,
-        cash_refund=cash_refund,
+    return (
+        ReturnOut(
+            id=return_id,
+            number=number,
+            total=total,
+            credit_reduction=credit_reduction,
+            cash_refund=cash_refund,
+        ),
+        True,
     )
