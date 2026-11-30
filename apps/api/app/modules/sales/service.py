@@ -11,13 +11,16 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import SHOP_TZ, cairo_day
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
+from app.core.idempotency import KEY_REUSED
 from app.core.money import money
 from app.modules.audit import service as audit
 from app.modules.auth.dependencies import TenantContext
@@ -45,6 +48,7 @@ from app.modules.sales.schemas import (
     SaleListOut,
     SaleOut,
     SaleSummaryOut,
+    TodaySalesOut,
 )
 
 logger = logging.getLogger("zain.sales")
@@ -59,7 +63,6 @@ DISCOUNT_TOO_HIGH = "The discount is larger than the invoice"
 PAID_TOO_MUCH = "The amount paid is more than the invoice total"
 CASH_IN_FULL = "A cash customer pays in full"
 NOT_ENOUGH = "Not enough stock for this sale"
-KEY_REUSED = "This request was already sent with different data"
 ARCHIVED = "Archived products cannot receive stock movements"
 
 
@@ -530,4 +533,46 @@ async def list_sales(
         total=total,
         page=page,
         page_size=page_size,
+    )
+
+
+async def today_summary(
+    db: AsyncSession, context: TenantContext, actor_id: uuid.UUID, now: datetime
+) -> TodaySalesOut:
+    """Today's sales and returns; a cashier gets only their own (like the invoice list)."""
+    tenant_id = context.tenant.id
+    start, end = cairo_day(now)
+    mine = not sees_all_sales(context)
+
+    invoices = select(
+        func.count(SalesInvoice.id),
+        func.coalesce(func.sum(SalesInvoice.total), 0),
+        func.coalesce(func.sum(SalesInvoice.paid), 0),
+        func.coalesce(func.sum(SalesInvoice.credit), 0),
+    ).where(
+        SalesInvoice.tenant_id == tenant_id,
+        SalesInvoice.created_at >= start,
+        SalesInvoice.created_at < end,
+    )
+    returns = select(func.coalesce(func.sum(SalesReturn.total), 0)).where(
+        SalesReturn.tenant_id == tenant_id,
+        SalesReturn.created_at >= start,
+        SalesReturn.created_at < end,
+    )
+    if mine:
+        invoices = invoices.where(SalesInvoice.created_by == actor_id)
+        returns = returns.where(SalesReturn.created_by == actor_id)
+
+    count, total, paid, credit = (await db.execute(invoices)).one()
+    returned = money(Decimal((await db.execute(returns)).scalar_one()))
+    sales_total = money(Decimal(total))
+    return TodaySalesOut(
+        date=start.astimezone(SHOP_TZ).date(),
+        scope="mine" if mine else "shop",
+        invoices=count,
+        sales_total=sales_total,
+        paid=money(Decimal(paid)),
+        credit=money(Decimal(credit)),
+        returns_total=returned,
+        net=money(sales_total - returned),
     )

@@ -82,6 +82,22 @@ export type PublicInvoice = {
 
 const BASE = "/api/v1/sales";
 
+/** Today's figures for the dashboard (the Cairo calendar day, computed by the server). */
+export type TodaySales = {
+  date: string;
+  /** "mine" for a cashier: only the invoices and returns they made. */
+  scope: "shop" | "mine";
+  invoices: number;
+  sales_total: string;
+  paid: string;
+  credit: string;
+  returns_total: string;
+  /** Sales minus today's returns; can be negative. */
+  net: string;
+};
+
+export const getTodaySales = () => apiRequest<TodaySales>(`${BASE}/today`);
+
 export const createSale = (body: SaleInput) => apiRequest<Sale>(BASE, { method: "POST", body });
 
 export const getSale = (id: string) => apiRequest<Sale>(`${BASE}/${id}`);
@@ -95,7 +111,7 @@ export const listSales = (params: { q?: string; customerId?: string; page?: numb
 
 export const createReturn = (
   id: string,
-  body: { lines: { line_id: string; quantity: string }[]; reason: string },
+  body: { lines: { line_id: string; quantity: string }[]; reason: string; idempotency_key?: string },
 ) => apiRequest<ReturnResult>(`${BASE}/${id}/returns`, { method: "POST", body });
 
 export const shareSale = (id: string) =>
@@ -109,6 +125,26 @@ export const getPublicInvoice = (token: string) =>
 /** One key per sale screen: a double tap or a retry returns the same invoice. */
 export function newSaleKey(): string {
   return `sale-${crypto.randomUUID()}`;
+}
+
+/**
+ * Idempotency key per submission intent, for dialogs: an unchanged request
+ * (same fingerprint) is retried with the same key, so the server saves it once;
+ * a changed request gets a new key; `reset()` after a success.
+ */
+export function retryKeys(prefix: "pay" | "ret") {
+  let last: { fingerprint: string; key: string } | null = null;
+  return {
+    keyFor(fingerprint: string): string {
+      if (!last || last.fingerprint !== fingerprint) {
+        last = { fingerprint, key: `${prefix}-${crypto.randomUUID()}` };
+      }
+      return last.key;
+    },
+    reset(): void {
+      last = null;
+    },
+  };
 }
 
 /** Round half-up to cents, the way the server does (NUMERIC(14,2), ROUND_HALF_UP). */

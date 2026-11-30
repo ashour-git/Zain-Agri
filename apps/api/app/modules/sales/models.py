@@ -19,6 +19,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -176,6 +177,17 @@ class SalesReturn(UUIDPrimaryKeyMixin, Base):
             name="ck_sales_returns_amounts",
         ),
         Index("ix_sales_returns_invoice", "tenant_id", "invoice_id"),
+        CheckConstraint(
+            "(idempotency_key IS NULL) = (request_hash IS NULL)",
+            name="ck_sales_returns_idempotency",
+        ),
+        Index(
+            "uq_sales_returns_idempotency",
+            "tenant_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
     )
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(
@@ -187,6 +199,9 @@ class SalesReturn(UUIDPrimaryKeyMixin, Base):
     credit_reduction: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     cash_refund: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     reason: Mapped[str] = mapped_column(String(300), nullable=False)
+    # Set when the return was requested with an idempotency key (unique per shop).
+    idempotency_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    request_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

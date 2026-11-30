@@ -14,6 +14,7 @@ from app.core.errors import (
     NotFoundError,
     UnprocessableError,
 )
+from app.core.idempotency import KEY_REUSED, request_hash
 from app.core.money import money
 from app.modules.audit import service as audit
 from app.modules.auth.dependencies import TenantContext
@@ -247,24 +248,61 @@ async def statement(
     return StatementOut(customer=_out(customer, running), lines=lines, balance=running)
 
 
+async def _payment_by_key(
+    db: AsyncSession, tenant_id: uuid.UUID, key: str
+) -> CustomerLedgerEntry | None:
+    return await db.scalar(
+        select(CustomerLedgerEntry).where(
+            CustomerLedgerEntry.tenant_id == tenant_id,
+            CustomerLedgerEntry.idempotency_key == key,
+        )
+    )
+
+
+async def _replay_payment(
+    db: AsyncSession, tenant_id: uuid.UUID, entry: CustomerLedgerEntry, fingerprint: str
+) -> tuple[CustomerOut, bool]:
+    if entry.request_hash != fingerprint:
+        raise UnprocessableError(KEY_REUSED)
+    customer = await get_customer(db, tenant_id, entry.customer_id)
+    return _out(customer, await balance(db, tenant_id, customer.id)), False
+
+
 async def record_payment(
     db: AsyncSession,
     context: TenantContext,
     actor_id: uuid.UUID,
     customer_id: uuid.UUID,
     payload: PaymentIn,
-) -> CustomerOut:
+) -> tuple[CustomerOut, bool]:
+    """Returns ``(customer, created)``; ``created`` is False for a repeated keyed request."""
     tenant_id = context.tenant.id
+    key = payload.idempotency_key
+    fingerprint = request_hash(payload, customer_id) if key else None
+    if key and fingerprint:
+        existing = await _payment_by_key(db, tenant_id, key)
+        if existing is not None:
+            return await _replay_payment(db, tenant_id, existing, fingerprint)
     customer = await get_customer(db, tenant_id, customer_id)
-    entry = await post_entry(
-        db,
-        tenant_id=tenant_id,
-        customer_id=customer.id,
-        kind=LedgerKind.PAYMENT,
-        amount=-payload.amount,
-        actor_id=actor_id,
-        note=payload.note,
-    )
+    try:
+        entry = await post_entry(
+            db,
+            tenant_id=tenant_id,
+            customer_id=customer.id,
+            kind=LedgerKind.PAYMENT,
+            amount=-payload.amount,
+            actor_id=actor_id,
+            note=payload.note,
+            idempotency_key=key,
+            request_hash=fingerprint,
+        )
+    except IntegrityError:
+        # A concurrent request with the same key won: answer with its payment.
+        await db.rollback()
+        winner = await _payment_by_key(db, tenant_id, key) if key else None
+        if winner is None or fingerprint is None:
+            raise
+        return await _replay_payment(db, tenant_id, winner, fingerprint)
     await audit.record(
         db,
         tenant_id=tenant_id,
@@ -275,7 +313,7 @@ async def record_payment(
         after_state={"amount": payload.amount, "ledger_id": entry.id},
     )
     await db.commit()
-    return _out(customer, await balance(db, tenant_id, customer.id))
+    return _out(customer, await balance(db, tenant_id, customer.id)), True
 
 
 async def record_correction(

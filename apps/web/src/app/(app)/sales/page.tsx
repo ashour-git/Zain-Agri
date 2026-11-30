@@ -268,7 +268,7 @@ export default function CounterPage() {
                           aria-label={`كمية ${line.product.name_ar}`}
                           value={line.quantity}
                           onChange={(event) => update(line.key, { quantity: normalizeNumber(event.target.value) })}
-                          className="h-10 w-16 border-x border-line text-center text-sm tabular-nums outline-none focus:bg-brand-50"
+                          className="h-10 w-16 border-x border-line text-center text-base tabular-nums sm:text-sm outline-none focus:bg-brand-50"
                         />
                         <button
                           type="button"

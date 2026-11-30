@@ -9,7 +9,8 @@ import { buttonClass } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { apiRequest } from "@/lib/api";
 import { useAuth } from "@/lib/auth-provider";
-import { MOVEMENT_LABELS, formatDateTime, formatQuantity } from "@/lib/catalog";
+import { MOVEMENT_LABELS, formatDateTime, formatMoney, formatQuantity, toNumber } from "@/lib/catalog";
+import { type TodaySales, getTodaySales } from "@/lib/sales";
 import type { InventoryItem, InventoryList, MovementList, ProductList } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -18,9 +19,28 @@ type Overview = {
   low: InventoryList | null;
   out: InventoryList | null;
   movements: MovementList | null;
+  today: TodaySales | null;
 };
 
-const EMPTY: Overview = { products: null, low: null, out: null, movements: null };
+const EMPTY: Overview = { products: null, low: null, out: null, movements: null, today: null };
+
+/** Arabic counting: فاتورة واحدة، فاتورتين، 3 فواتير، 11 فاتورة. */
+function invoiceCount(count: number): string {
+  if (count === 1) return "فاتورة واحدة";
+  if (count === 2) return "فاتورتين";
+  const mod = count % 100;
+  return `${count} ${mod >= 3 && mod <= 10 ? "فواتير" : "فاتورة"}`;
+}
+
+/** «من 3 فواتير، آجل 30.00، مرتجعات 40.00»: only the parts that apply. */
+function todayNote(today: TodaySales | null): string | undefined {
+  if (!today) return undefined;
+  const amount = (value: string) => formatMoney(value).replace(" ج.م", "");
+  const parts = [today.invoices === 0 ? "لا فواتير اليوم بعد" : `من ${invoiceCount(today.invoices)}`];
+  if (toNumber(today.credit) > 0) parts.push(`آجل ${amount(today.credit)}`);
+  if (toNumber(today.returns_total) > 0) parts.push(`مرتجعات ${amount(today.returns_total)}`);
+  return parts.join("، ");
+}
 
 /** A missing permission is not an error: that figure simply stays empty. */
 function optional<T>(allowed: boolean, load: () => Promise<T>): Promise<T | null> {
@@ -44,6 +64,7 @@ export default function DashboardPage() {
   const can = (permission: string) => permissions.includes(permission);
   const canProducts = can("products.read");
   const canInventory = can("inventory.read");
+  const canSell = can("sales.operate");
   const tenantId = session?.tenant?.id ?? "";
 
   const [overview, setOverview] = useState<{ key: string; data: Overview } | null>(null);
@@ -61,13 +82,14 @@ export default function DashboardPage() {
       optional(canInventory, () => apiRequest<InventoryList>("/api/v1/inventory?stock=low&page_size=8")),
       optional(canInventory, () => apiRequest<InventoryList>("/api/v1/inventory?stock=out&page_size=8")),
       optional(canInventory, () => apiRequest<MovementList>("/api/v1/inventory/movements?page_size=8")),
-    ]).then(([products, low, out, movements]) => {
-      if (!cancelled) setOverview({ key: requestKey, data: { products, low, out, movements } });
+      optional(canSell, getTodaySales),
+    ]).then(([products, low, out, movements, today]) => {
+      if (!cancelled) setOverview({ key: requestKey, data: { products, low, out, movements, today } });
     });
     return () => {
       cancelled = true;
     };
-  }, [requestKey, canProducts, canInventory]);
+  }, [requestKey, canProducts, canInventory, canSell]);
 
   const reorder: InventoryItem[] = [...(data.out?.items ?? []), ...(data.low?.items ?? [])].slice(0, 8);
   const firstName = session?.user.full_name?.trim().split(/\s+/)[0] ?? "";
@@ -102,17 +124,21 @@ export default function DashboardPage() {
       </div>
 
       {/* One strip of figures divided by hairlines, read like the totals row of a sheet. */}
-      <Card>
-        <dl className="grid grid-cols-2 lg:grid-cols-4">
+      {/* gap-px over the line colour draws the dividers, so they fit any number of figures. */}
+      <Card className="overflow-hidden">
+        <dl
+          className={cn(
+            "grid grid-cols-2 gap-px bg-line [&>*]:bg-panel",
+            canSell ? "lg:grid-cols-4" : "lg:grid-cols-3 [&>*:last-child]:col-span-2 lg:[&>*:last-child]:col-span-1",
+          )}
+        >
           <Figure
-            className="border-b border-e border-line lg:border-b-0"
             label="منتجات نشطة"
             value={data.products}
             loading={loading && canProducts}
             href={canProducts ? "/products" : undefined}
           />
           <Figure
-            className="border-b border-line lg:border-b-0 lg:border-e"
             label="تحت الحد الأدنى"
             value={data.low?.total ?? null}
             tone="warning"
@@ -120,14 +146,23 @@ export default function DashboardPage() {
             href={canInventory ? "/inventory?stock=low" : undefined}
           />
           <Figure
-            className="border-e border-line"
             label="نفدت"
             value={data.out?.total ?? null}
             tone="danger"
             loading={loading && canInventory}
             href={canInventory ? "/inventory?stock=out" : undefined}
           />
-          <Figure label="مبيعات اليوم" value={null} note="تظهر بعد تفعيل نقطة البيع" />
+          {canSell ? (
+            <Figure
+              label={data.today?.scope === "mine" ? "مبيعاتك اليوم" : "مبيعات اليوم"}
+              value={data.today ? toNumber(data.today.net) : null}
+              display={data.today ? formatMoney(data.today.net).replace(" ج.م", "") : undefined}
+              unit="ج.م"
+              note={todayNote(data.today)}
+              loading={loading}
+              href="/sales/history"
+            />
+          ) : null}
         </dl>
       </Card>
 
@@ -142,7 +177,7 @@ export default function DashboardPage() {
             title="يحتاج إعادة طلب"
             action={
               <Link href="/inventory?stock=low" className="text-sm font-medium text-brand-700 hover:underline">
-                كل المخزون
+                كل النواقص
               </Link>
             }
           >
@@ -237,9 +272,15 @@ function Figure({
   loading,
   href,
   className,
+  display,
+  unit,
 }: {
   label: string;
   value: number | null;
+  /** Shown instead of the number when given (e.g. a formatted amount of money). */
+  display?: string;
+  /** A small unit after the number (e.g. ج.م), so a long amount fits on a phone. */
+  unit?: string;
   tone?: "warning" | "danger";
   note?: string;
   loading?: boolean;
@@ -262,7 +303,8 @@ function Figure({
               highlighted && tone === "danger" && "text-red-700",
             )}
           >
-            {value === null ? "—" : formatQuantity(String(value))}
+            {value === null ? "—" : (display ?? formatQuantity(String(value)))}
+            {value !== null && unit ? <span className="ms-1 text-sm font-medium text-ink-muted">{unit}</span> : null}
           </span>
         )}
         {note ? <span className="mt-1 block text-xs text-ink-muted">{note}</span> : null}
@@ -271,7 +313,7 @@ function Figure({
   );
 
   return href ? (
-    <Link href={href} className={cn("block px-5 py-4 transition-colors hover:bg-brand-50/60", className)}>
+    <Link href={href} className={cn("block px-5 py-4 transition-colors hover:bg-brand-50", className)}>
       {body}
     </Link>
   ) : (
